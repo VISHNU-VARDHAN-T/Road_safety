@@ -1,0 +1,89 @@
+name: resqcorridor
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-resq}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-resqpass}
+      POSTGRES_DB: ${POSTGRES_DB:-resqcorridor}
+    volumes:
+      - resq_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-resq} -d ${POSTGRES_DB:-resqcorridor}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  routing-service:
+    build:
+      context: ./routing-service
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_NAME: ResQCorridor Routing Service
+      APP_ENV: ${ENVIRONMENT:-development}
+      HOST: 0.0.0.0
+      PORT: 8001
+      OSRM_BASE_URL: ${OSRM_BASE_URL:-https://router.project-osrm.org}
+      OSRM_PROFILE: driving
+      OSRM_TIMEOUT_SECONDS: ${OSRM_TIMEOUT_SECONDS:-12}
+      POLICE_ROUTE_CORRIDOR_METERS: ${CORRIDOR_RADIUS_METERS:-75}
+      CORS_ORIGINS: http://localhost:8080
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    expose:
+      - "8001"
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      routing-service:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-resq}:${POSTGRES_PASSWORD:-resqpass}@db:5432/${POSTGRES_DB:-resqcorridor}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-change-me-before-public-testing}
+      JWT_ALGORITHM: HS256
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-480}
+      OSRM_BASE_URL: ${OSRM_BASE_URL:-https://router.project-osrm.org}
+      OSRM_TIMEOUT_SECONDS: ${OSRM_TIMEOUT_SECONDS:-12}
+      CORRIDOR_RADIUS_METERS: ${CORRIDOR_RADIUS_METERS:-75}
+      ROUTING_SERVICE_URL: http://routing-service:8001
+      ROUTING_SERVICE_TIMEOUT_SECONDS: ${ROUTING_SERVICE_TIMEOUT_SECONDS:-20}
+      ROUTE_DEVIATION_THRESHOLD_METERS: ${ROUTE_DEVIATION_THRESHOLD_METERS:-100}
+      ROUTE_REROUTE_COOLDOWN_SECONDS: ${ROUTE_REROUTE_COOLDOWN_SECONDS:-45}
+      CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    expose:
+      - "8000"
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /api/v1
+        VITE_WS_URL: /api/v1
+        VITE_GOOGLE_MAPS_API_KEY: ${VITE_GOOGLE_MAPS_API_KEY:-}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${PUBLIC_PORT:-8080}:80"
+
+volumes:
+  resq_pgdata:
